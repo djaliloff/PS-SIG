@@ -1,0 +1,129 @@
+-- 1. Create the schema
+CREATE SCHEMA IF NOT EXISTS app_data;
+
+-- 2. Create the Zone table (Unités de Voisinage)
+CREATE TABLE app_data.zone (
+    zone_id SERIAL PRIMARY KEY,
+    nom_uv VARCHAR(100),
+    surface_area NUMERIC,
+    geom geometry(MultiPolygon, 32632) 
+);
+CREATE INDEX idx_zone_geom ON app_data.zone USING GIST (geom);
+
+-- 3. Create the Road Network table (Réseau Routier)
+CREATE TABLE app_data.road_network (
+    road_id SERIAL PRIMARY KEY,
+    type VARCHAR(50), 
+    vitesse_pieton_estimee NUMERIC, 
+    accessible_pieton BOOLEAN,
+    geom geometry(MultiLineString, 32632) 
+);
+CREATE INDEX idx_road_network_geom ON app_data.road_network USING GIST (geom);
+
+-- 4. Create the Primary School table (École Primaire)
+CREATE TABLE app_data.primary_school (
+    school_id SERIAL PRIMARY KEY,
+    nom VARCHAR(150),
+    capacite_max INTEGER,
+    eleves_inscrits INTEGER DEFAULT 0,
+    classification VARCHAR(50) DEFAULT 'non évalué', 
+    geom geometry(Point, 32632),
+    actif BOOLEAN DEFAULT TRUE NOT NULL
+);
+CREATE INDEX idx_primary_school_geom ON app_data.primary_school USING GIST (geom);
+
+-- 5. Create the Population table (Données Démographiques)
+CREATE TABLE app_data.population (
+    pop_id SERIAL PRIMARY KEY,
+    zone_id INTEGER NOT NULL REFERENCES app_data.zone(zone_id) ON DELETE CASCADE,
+    annee_recensement INTEGER,
+    population_totale INTEGER,
+    pourcentage_cible NUMERIC DEFAULT 0.12, 
+    population_scolaire_estimee INTEGER GENERATED ALWAYS AS (CAST(population_totale * pourcentage_cible AS INTEGER)) STORED
+);
+CREATE INDEX idx_population_zone_id ON app_data.population(zone_id);
+
+-- 6. Create the Buffer Zone table (Zone Tampon)
+CREATE TABLE app_data.buffer_zone (
+    buffer_id SERIAL PRIMARY KEY,
+    school_id INTEGER NOT NULL REFERENCES app_data.primary_school(school_id) ON DELETE CASCADE,
+    rayon_metres NUMERIC DEFAULT 500,
+    geom geometry(Polygon, 32632) 
+);
+CREATE INDEX idx_buffer_school_id ON app_data.buffer_zone(school_id);
+CREATE INDEX idx_buffer_geom ON app_data.buffer_zone USING GIST (geom);
+
+-- 7. Create the Accessibility Zone table (Isochrone)
+CREATE TABLE app_data.accessibility_zone (
+    access_id SERIAL PRIMARY KEY,
+    school_id INTEGER NOT NULL REFERENCES app_data.primary_school(school_id) ON DELETE CASCADE,
+    temps_marche_max INTEGER DEFAULT 10, 
+    distance_reelle_max NUMERIC, 
+    geom geometry(MultiPolygon, 32632) 
+);
+CREATE INDEX idx_accessibility_school_id ON app_data.accessibility_zone(school_id);
+CREATE INDEX idx_accessibility_geom ON app_data.accessibility_zone USING GIST (geom);
+
+
+
+-- Step 1: Migrate Unités de Voisinage (Strict Polygon Extraction)
+INSERT INTO app_data.zone (nom_uv, surface_area, geom)
+SELECT 
+    uv, 
+    ST_Area(geom), 
+    ST_Multi(ST_CollectionExtract(ST_MakeValid(geom), 3))
+FROM public.uvshap;
+
+-- Step 2: Migrate Population Data
+INSERT INTO app_data.population (zone_id, annee_recensement, population_totale)
+SELECT 
+    z.zone_id,                      
+    2024,                           
+    CAST(u.pupulation AS INTEGER)   
+FROM public.uvshap u
+JOIN app_data.zone z ON z.nom_uv = u.uv; 
+
+-- Step 3: Migrate Primary Schools (Polygon to Point Centroid)
+INSERT INTO app_data.primary_school (nom, capacite_max, eleves_inscrits, classification, geom)
+SELECT 
+    "prémaire",                             
+    CAST("Capacité" AS INTEGER),            
+    CAST("Nbr élév" AS INTEGER),            
+    "Classifica",                           
+    ST_Centroid(ST_MakeValid(geom)) 
+FROM public."Ecole prémaire";
+
+-- Step 4: Consolidate Road Networks (Strict Line Extraction)
+INSERT INTO app_data.road_network (type, vitesse_pieton_estimee, accessible_pieton, geom)
+SELECT 
+    'principale', 1.2, TRUE, 
+    ST_Multi(ST_CollectionExtract(ST_MakeValid(geom), 2)) 
+FROM public."routes principale"
+UNION ALL
+SELECT 
+    'secondaire', 1.4, TRUE, 
+    ST_Multi(ST_CollectionExtract(ST_MakeValid(geom), 2))
+FROM public."routes socondaires"    
+UNION ALL
+SELECT 
+    'voisinage', 1.4, TRUE, 
+    ST_Multi(ST_CollectionExtract(ST_MakeValid(geom), 2))
+FROM public."routes T";
+
+-- Step 5a: Migrate Buffers (Spatial Join)
+INSERT INTO app_data.buffer_zone (school_id, rayon_metres, geom)
+SELECT 
+    s.school_id,   
+    500,           
+    ST_GeometryN(ST_Multi(ST_CollectionExtract(ST_MakeValid(b.geom), 3)), 1)
+FROM public."Buffer" b
+JOIN app_data.primary_school s ON ST_Intersects(s.geom, b.geom);
+
+-- Step 5b: Migrate Accessibility Isochrones (Projection Transform + Proximity Join)
+INSERT INTO app_data.accessibility_zone (school_id, temps_marche_max, geom)
+SELECT 
+    s.school_id, 
+    CAST(a."AA_MINS" AS INTEGER), 
+    ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_Transform(a.geom, 32632)), 3))
+FROM public."Accecibilité" a
+JOIN app_data.primary_school s ON ST_DWithin(s.geom, ST_Transform(a.geom, 32632), 50);
