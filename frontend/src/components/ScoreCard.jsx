@@ -1,256 +1,264 @@
 import React, { useMemo } from 'react';
 import { RadarChart, Radar, PolarGrid, PolarAngleAxis, ResponsiveContainer } from 'recharts';
 
+// AHP weights — must match backend CONFIG.WEIGHTS
 const AHP_CRITERIA = {
-  population_density: { 
-    label: 'Population Density', 
-    icon: '👥', 
-    weight: 0.05,
-    category: 'demographic_analysis'
-  },
-  target_demographics: { 
-    label: 'School-Age Population', 
-    icon: '🎒', 
+  target_demographics: {
+    label: 'School-Age Children (6–11)',
+    icon: '🎒',
     weight: 0.30,
-    category: 'demographic_analysis'
+    description: 'Sum of "Pop 06-11" within 500 m buffer',
   },
-  surcharge_saturation: { 
-    label: 'School Saturation', 
-    icon: '🏫', 
+  surcharge_saturation: {
+    label: 'School Saturation',
+    icon: '🏫',
     weight: 0.25,
-    category: 'infrastructure_capacity'
+    description: 'Based on classification (Overcrowded/Balanced) of nearest active schools',
   },
-  isochrone_accessibility: { 
-    label: '10-min Walking', 
-    icon: '🚶', 
-    weight: 0.25,
-    category: 'spatial_accessibility'
+  isochrone_accessibility: {
+    label: 'Isochrone Accessibility',
+    icon: '🚶',
+    weight: 0.20,
+    description: 'Walkable roads + buffer coverage gap + isochrone gap',
   },
-  road_connectivity: { 
-    label: 'Réseau Routier', 
-    icon: '🛣️', 
+  road_connectivity: {
+    label: 'Road Connectivity',
+    icon: '🛣️',
     weight: 0.15,
-    category: 'spatial_accessibility'
-  }
+    description: 'Nearest road scored by type (voisinage > secondaire > principale)',
+  },
+  population_density: {
+    label: 'Population Density',
+    icon: '👥',
+    weight: 0.10,
+    description: 'People/km² within 500 m buffer',
+  },
 };
 
-function ScoreGauge({ score }) {
-  const r = 28;
+function gradeStyle(grade) {
+  if (!grade) return { color: 'var(--text-muted)', cls: '' };
+  const letter = grade[0];
+  if (letter === 'A') return { color: 'var(--success)', cls: 'badge-excellent' };
+  if (letter === 'B') return { color: '#4fc3f7', cls: 'badge-good' };
+  if (letter === 'C') return { color: 'var(--warning)', cls: 'badge-good' };
+  return { color: 'var(--danger)', cls: 'badge-poor' };
+}
+
+// ── Circular gauge ─────────────────────────────────────────────────────────
+function ScoreGauge({ score, grade }) {
+  const r = 32;
   const circumference = 2 * Math.PI * r;
   const offset = circumference * (1 - score / 100);
-
-  const color = score >= 65 ? 'var(--success)' : score >= 35 ? 'var(--warning)' : 'var(--danger)';
-  const badge = score >= 65 ? { cls: 'badge-excellent', label: 'Excellent' }
-    : score >= 35 ? { cls: 'badge-good', label: 'Bon' }
-    : { cls: 'badge-poor', label: 'Faible' };
+  const { color, cls } = gradeStyle(grade);
+  const badgeLabel = grade ? (grade.split('—')[1]?.trim() ?? grade) : '';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-      <div className="score-gauge">
-        <svg width="70" height="70" viewBox="0 0 70 70">
-          <circle cx="35" cy="35" r={r} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="5" />
+      <div className="score-gauge" style={{ position: 'relative', width: 80, height: 80 }}>
+        <svg width="80" height="80" viewBox="0 0 80 80">
+          <circle cx="40" cy="40" r={r} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="6" />
           <circle
-            cx="35" cy="35" r={r}
-            fill="none"
-            stroke={color}
-            strokeWidth="5"
+            cx="40" cy="40" r={r}
+            fill="none" stroke={color} strokeWidth="6"
             strokeDasharray={circumference}
             strokeDashoffset={offset}
             strokeLinecap="round"
-            style={{ filter: `drop-shadow(0 0 6px ${color})`, transition: 'stroke-dashoffset 0.8s ease' }}
+            style={{ 
+              filter: `drop-shadow(0 0 6px ${color})`, 
+              transition: 'stroke-dashoffset 0.8s ease',
+              transform: 'rotate(-90deg)',
+              transformOrigin: '50% 50%'
+            }}
           />
         </svg>
-        <div className="score-gauge-value">
-          {score}
-          <span className="score-gauge-label">/ 100</span>
+        <div className="score-gauge-value" style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+          <span style={{ fontSize: '1.4em', fontWeight: 'bold', color: 'var(--text-main)', lineHeight: 1.1 }}>{score}</span>
+          <span style={{ fontSize: '0.65em', color: 'var(--text-muted)' }}>/ 100</span>
         </div>
       </div>
-      <span className={`score-badge ${badge.cls}`}>{badge.label}</span>
+      <span className={`score-badge ${cls}`} style={{ marginTop: '-4px' }}>{badgeLabel}</span>
     </div>
   );
 }
 
-function BreakdownItem({ icon, label, value, unit, inverse }) {
+// ── Isochrone detail chip ──────────────────────────────────────────────────
+function IsochroneDetail({ raw }) {
+  if (!raw) return null;
   return (
-    <div className="breakdown-item">
-      <span className="breakdown-icon">{icon}</span>
-      <div className="breakdown-label">{label}</div>
-      <div className="breakdown-value">
-        {value ?? '—'}
-        {unit && <span className="breakdown-unit">{unit}</span>}
-      </div>
+    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 4, fontSize: 10 }}>
+      <span className="result-tag" title="Walkable road length within 600 m">
+        🛤️ {Math.round(raw.walkable_road_length_m ?? 0)} m routes
+      </span>
+      <span className="result-tag" title="% of 500m area not covered by existing school buffers">
+        📐 {raw.buffer_gap_pct ?? 0}% non couvert
+      </span>
+      <span className="result-tag" title="Whether this site falls outside existing walk isochrones">
+        {raw.outside_isochrones ? '⬛ Hors isochrone' : '✅ Dans isochrone'}
+      </span>
     </div>
   );
 }
 
-function AHPCriterionItem({ criterion, score }) {
+// ── AHP criterion row ──────────────────────────────────────────────────────
+function AHPCriterionItem({ criterion, score, extraContent }) {
   const scoreValue = parseFloat(score) || 0;
   const weightPercent = (criterion.weight * 100).toFixed(0);
   const weightedScore = (scoreValue * criterion.weight).toFixed(1);
-  
+
   return (
-    <div className="ahp-criterion-item">
-      <div className="ahp-criterion-header">
-        <span className="ahp-criterion-icon">{criterion.icon}</span>
-        <span className="ahp-criterion-label">{criterion.label}</span>
-        <span className="ahp-criterion-weight">{weightPercent}%</span>
-      </div>
-      <div className="ahp-criterion-scores">
-        <div className="ahp-score-bar">
-          <div 
-            className="ahp-score-fill" 
-            style={{ width: `${scoreValue}%` }}
-          />
+    <div className="ahp-criterion-item" title={criterion.description} style={{ padding: '8px 10px', marginBottom: '6px' }}>
+      <div className="ahp-criterion-header" style={{ marginBottom: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <span className="ahp-criterion-icon">{criterion.icon}</span>
+          <span className="ahp-criterion-label" style={{ fontSize: '11px' }}>{criterion.label}</span>
         </div>
-        <div className="ahp-score-values">
-          <span className="ahp-score-value" style={{ fontWeight: 'bold' }}>{weightedScore}</span>
-          <span className="ahp-weighted-score" style={{ marginLeft: '4px', fontSize: '0.85em', color: 'var(--text-muted)' }}>/ {weightPercent} pts</span>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '3px' }}>
+          <span className="ahp-score-value" style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--text-primary)' }}>
+            {weightedScore}
+          </span>
+          <span style={{ fontSize: '9px', color: 'var(--text-muted)' }}>
+            / {weightPercent} pts
+          </span>
         </div>
       </div>
+      <div className="ahp-score-bar" style={{ height: '4px', background: 'var(--border)', borderRadius: '2px', overflow: 'hidden' }}>
+        <div className="ahp-score-fill" style={{ width: `${scoreValue}%`, height: '100%', background: 'var(--primary)', transition: 'width 0.8s ease' }} />
+      </div>
+      {extraContent}
     </div>
   );
 }
 
-export default function ScoreCard({ data, title = 'PS-SIG - School Placement Analysis' }) {
+// ── Main ScoreCard ─────────────────────────────────────────────────────────
+export default function ScoreCard({ data, title = 'PS-SIG — School Placement Analysis' }) {
   if (!data) return null;
   const { score } = data;
-  const subScores = score.sub_scores;
+  const sub = score.sub_scores;
 
+  // Radar ordered by weight (descending)
   const radarData = useMemo(() => {
-    const data = [];
-    
-    // Extract scores from the nested structure
-    if (subScores?.demographic_analysis) {
-      data.push({
-        subject: 'Pop Density',
-        A: subScores.demographic_analysis.population_density.score || 0,
-        fullMark: 100
-      });
-      data.push({
-        subject: 'School-Age',
-        A: subScores.demographic_analysis.target_demographics.score || 0,
-        fullMark: 100
-      });
+    const pts = [];
+    if (sub?.demographic_analysis) {
+      pts.push({ subject: 'School-Age', A: sub.demographic_analysis.target_demographics.score || 0, fullMark: 100 });
+      pts.push({ subject: 'Pop Density', A: sub.demographic_analysis.population_density.score || 0, fullMark: 100 });
     }
-    
-    if (subScores?.infrastructure_capacity) {
-      data.push({
-        subject: 'School Saturation',
-        A: subScores.infrastructure_capacity.surcharge_saturation.score || 0,
-        fullMark: 100
-      });
+    if (sub?.infrastructure_capacity)
+      pts.push({ subject: 'Saturation', A: sub.infrastructure_capacity.surcharge_saturation.score || 0, fullMark: 100 });
+    if (sub?.spatial_accessibility) {
+      pts.push({ subject: 'Isochrone', A: sub.spatial_accessibility.isochrone_accessibility.score || 0, fullMark: 100 });
+      pts.push({ subject: 'Routes', A: sub.spatial_accessibility.road_connectivity.score || 0, fullMark: 100 });
     }
-    
-    if (subScores?.spatial_accessibility) {
-      data.push({
-        subject: '10-min Walk',
-        A: subScores.spatial_accessibility.isochrone_accessibility.score || 0,
-        fullMark: 100
-      });
-      data.push({
-        subject: 'Réseau Routier',
-        A: subScores.spatial_accessibility.road_connectivity.score || 0,
-        fullMark: 100
-      });
-    }
-    
-    return data;
-  }, [subScores]);
+    return pts;
+  }, [sub]);
+
+  const isoRaw = sub?.spatial_accessibility?.isochrone_accessibility?.raw_value;
 
   return (
-    <div className="score-card">
-      <div className="score-card-header">
-        <ScoreGauge score={score.final_score} />
-        <div className="score-info">
-          <div className="score-title">{title}</div>
-          {data.local && (
-            <div className="score-address">{data.local.address || 'Coordonnée personnalisée'}</div>
-          )}
-          {data.coordinates && (
-            <div className="score-address">
-              {parseFloat(data.coordinates.lat).toFixed(5)}°N, {parseFloat(data.coordinates.lon).toFixed(5)}°E
-            </div>
-          )}
-          {data.zone && (
-            <div style={{ marginTop: 4, fontSize: 11, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 4 }}>
-              <span>📍</span> {data.zone}
-            </div>
-          )}
+    <div className="score-card" style={{ display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 160px)' }}>
+      <div style={{ flexShrink: 0 }}>
+        {/* Header */}
+        <div className="score-card-header">
+          <ScoreGauge score={score.final_score} grade={score.grade} />
+          <div className="score-info">
+            <div className="score-title">{title}</div>
+            {data.coordinates && (
+              <div className="score-address">
+                {parseFloat(data.coordinates.lat).toFixed(5)}°N,&nbsp;
+                {parseFloat(data.coordinates.lon).toFixed(5)}°E
+              </div>
+            )}
+            {data.zone && (
+              <div style={{ marginTop: 4, fontSize: 11, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span>📍</span>{data.zone}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Radar */}
+        <div style={{ height: 160, padding: '4px 4px 0' }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <RadarChart data={radarData} outerRadius={55}>
+              <PolarGrid stroke="rgba(255,255,255,0.06)" />
+              <PolarAngleAxis dataKey="subject" tick={{ fill: 'var(--text-muted)', fontSize: 9 }} />
+              <Radar name="Score" dataKey="A"
+                stroke="var(--primary)" fill="var(--primary)" fillOpacity={0.2} strokeWidth={1.5}
+              />
+            </RadarChart>
+          </ResponsiveContainer>
         </div>
       </div>
 
-      {/* Radar Chart */}
-      <div style={{ height: 160, padding: '8px 4px 0' }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <RadarChart data={radarData} outerRadius={55}>
-            <PolarGrid stroke="rgba(255,255,255,0.06)" />
-            <PolarAngleAxis dataKey="subject" tick={{ fill: 'var(--text-muted)', fontSize: 9 }} />
-            <Radar
-              name="Score"
-              dataKey="A"
-              stroke="var(--primary)"
-              fill="var(--primary)"
-              fillOpacity={0.2}
-              strokeWidth={1.5}
-            />
-          </RadarChart>
-        </ResponsiveContainer>
-      </div>
+      <div style={{ flex: 1, overflowY: 'auto', paddingRight: '4px', paddingBottom: '8px' }}>
+        {/* AHP breakdown */}
+        <div className="breakdown-grid">
 
-      {/* AHP Criteria Breakdown */}
-      <div className="breakdown-grid">
-        {/* Demographic Analysis (35%) */}
+        {/* Demographic Analysis — 40% combined */}
         <div className="breakdown-category">
-          <div className="category-header">Demographic Analysis (35%)</div>
-          {subScores?.demographic_analysis && (
+          <div className="category-header">
+            Analyse Démographique
+            <span style={{ float: 'right', opacity: 0.6 }}>40%</span>
+          </div>
+          {sub?.demographic_analysis && (
             <>
-              <AHPCriterionItem 
-                criterion={AHP_CRITERIA.population_density}
-                score={subScores.demographic_analysis.population_density.score}
-              />
-              <AHPCriterionItem 
+              <AHPCriterionItem
                 criterion={AHP_CRITERIA.target_demographics}
-                score={subScores.demographic_analysis.target_demographics.score}
+                score={sub.demographic_analysis.target_demographics.score}
+              />
+              <AHPCriterionItem
+                criterion={AHP_CRITERIA.population_density}
+                score={sub.demographic_analysis.population_density.score}
               />
             </>
           )}
         </div>
 
-        {/* Infrastructure & Capacity (25%) */}
+        {/* Spatial Accessibility — 35% combined */}
         <div className="breakdown-category">
-          <div className="category-header">Infrastructure & Capacity (25%)</div>
-          {subScores?.infrastructure_capacity && (
-            <AHPCriterionItem 
-              criterion={AHP_CRITERIA.surcharge_saturation}
-              score={subScores.infrastructure_capacity.surcharge_saturation.score}
-            />
-          )}
-        </div>
-
-        {/* Spatial Accessibility & Networks (40%) */}
-        <div className="breakdown-category">
-          <div className="category-header">Spatial Accessibility & Networks (40%)</div>
-          {subScores?.spatial_accessibility && (
+          <div className="category-header">
+            Accessibilité Spatiale
+            <span style={{ float: 'right', opacity: 0.6 }}>35%</span>
+          </div>
+          {sub?.spatial_accessibility && (
             <>
-              <AHPCriterionItem 
+              <AHPCriterionItem
                 criterion={AHP_CRITERIA.isochrone_accessibility}
-                score={subScores.spatial_accessibility.isochrone_accessibility.score}
+                score={sub.spatial_accessibility.isochrone_accessibility.score}
+                extraContent={<IsochroneDetail raw={isoRaw} />}
               />
-              <AHPCriterionItem 
+              <AHPCriterionItem
                 criterion={AHP_CRITERIA.road_connectivity}
-                score={subScores.spatial_accessibility.road_connectivity.score}
+                score={sub.spatial_accessibility.road_connectivity.score}
               />
             </>
+          )}
+
+        </div>
+
+        {/* Infrastructure — 25% */}
+        <div className="breakdown-category">
+          <div className="category-header">
+            Infrastructure &amp; Capacité
+            <span style={{ float: 'right', opacity: 0.6 }}>25%</span>
+          </div>
+          {sub?.infrastructure_capacity && (
+            <AHPCriterionItem
+              criterion={AHP_CRITERIA.surcharge_saturation}
+              score={sub.infrastructure_capacity.surcharge_saturation.score}
+            />
           )}
         </div>
       </div>
 
-      {data.local && (
-        <div style={{ padding: '0 12px 12px', display: 'flex', gap: 8 }}>
-          <div className="result-tag">📐 {data.local.surface_m2 ?? '—'} m²</div>
-          <div className="result-tag">{data.local.is_active ? '🔴 Actif' : '🟢 Disponible'}</div>
+      {/* School metadata */}
+      {data.school && (
+        <div style={{ padding: '0 12px 12px', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {data.school.capacite_max > 0 && <div className="result-tag">🏛️ Cap. {data.school.capacite_max}</div>}
+          <div className="result-tag">{data.school.is_active ? '🔴 Actif' : '🟢 Disponible'}</div>
+          {data.school.classification && <div className="result-tag">📋 {data.school.classification}</div>}
         </div>
       )}
+      </div>
     </div>
   );
 }
